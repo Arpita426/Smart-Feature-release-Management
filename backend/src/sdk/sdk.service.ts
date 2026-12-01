@@ -4,13 +4,48 @@ import { FeatureConfigurationRepository } from '../feature-configuration/feature
 import { EnvironmentRepository } from '../environment/environment.repository';
 import { SDKContext } from '../types/express';
 import { FeatureFlagStatus } from '../feature-flag/feature-flag-status';
+import { evaluateRollout } from '../utils/rollout';
+import { IFeatureFlag } from '../feature-flag/feature-flag.model';
+import { IFeatureConfiguration } from '../feature-configuration/feature-configuration.model';
 
 export class SDKService {
   private featureFlagRepository = new FeatureFlagRepository();
   private featureConfigurationRepository = new FeatureConfigurationRepository();
   private environmentRepository = new EnvironmentRepository();
 
-  async getAllFeatures(sdkContext: SDKContext) {
+  private formatFeature(
+    flag: IFeatureFlag,
+    config: IFeatureConfiguration | null,
+    userId?: string
+  ) {
+    const baseEnabled = config
+      ? config.enabled
+      : flag.status === FeatureFlagStatus.ENABLED;
+    const rolloutPercentage = config
+      ? config.rolloutPercentage
+      : flag.rolloutPercentage;
+    const killSwitch = config ? config.killSwitch : false;
+
+    const enabled = evaluateRollout({
+      featureKey: flag.key,
+      userId: userId ?? '',
+      enabled: baseEnabled,
+      rolloutPercentage,
+      killSwitch,
+    });
+
+    return {
+      key: flag.key,
+      enabled,
+      rolloutPercentage,
+      killSwitch,
+      targetingRules: config?.targetingRules ?? {},
+      variables: config?.variables ?? {},
+      ...(userId ? { evaluatedForUser: userId } : {}),
+    };
+  }
+
+  async getAllFeatures(sdkContext: SDKContext, userId?: string) {
     const environment = await this.environmentRepository.findById(sdkContext.environmentId);
     if (!environment) {
       throw new NotFoundError('Environment not found');
@@ -25,14 +60,7 @@ export class SDKService {
           sdkContext.environmentId
         );
 
-        return {
-          key: flag.key,
-          enabled: config ? config.enabled : flag.status === FeatureFlagStatus.ENABLED,
-          rolloutPercentage: config ? config.rolloutPercentage : flag.rolloutPercentage,
-          killSwitch: config ? config.killSwitch : false,
-          targetingRules: config?.targetingRules ?? {},
-          variables: config?.variables ?? {},
-        };
+        return this.formatFeature(flag, config, userId);
       })
     );
 
@@ -42,7 +70,7 @@ export class SDKService {
     };
   }
 
-  async getSingleFeature(sdkContext: SDKContext, featureKey: string) {
+  async getSingleFeature(sdkContext: SDKContext, featureKey: string, userId?: string) {
     const flag = await this.featureFlagRepository.findByProjectAndKey(
       sdkContext.projectId,
       featureKey
@@ -57,13 +85,6 @@ export class SDKService {
       sdkContext.environmentId
     );
 
-    return {
-      key: flag.key,
-      enabled: config ? config.enabled : flag.status === FeatureFlagStatus.ENABLED,
-      rolloutPercentage: config ? config.rolloutPercentage : flag.rolloutPercentage,
-      killSwitch: config ? config.killSwitch : false,
-      targetingRules: config?.targetingRules ?? {},
-      variables: config?.variables ?? {},
-    };
+    return this.formatFeature(flag, config, userId);
   }
 }

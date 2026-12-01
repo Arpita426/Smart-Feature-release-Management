@@ -1,7 +1,10 @@
 import { NextFunction, Request, Response } from 'express';
 import { FeatureFlagService } from './feature-flag.service';
-import { createFeatureFlagSchema } from './feature-flag.validation';
-import { updateRolloutSchema } from './feature-flag.validation';
+import {
+  createFeatureFlagSchema,
+  evaluateFeatureFlagQuerySchema,
+  updateRolloutSchema,
+} from './feature-flag.validation';
 export class FeatureFlagController {
   private featureFlagService = new FeatureFlagService();
 
@@ -34,12 +37,14 @@ export class FeatureFlagController {
   next: NextFunction
 ): Promise<void> => {
   try {
-    const { projectId, key, userId } = req.query;
+    const { projectId, key, userId, environmentId } =
+      evaluateFeatureFlagQuerySchema.parse(req.query);
 
     const result = await this.featureFlagService.evaluateFeatureFlag(
-      projectId as string,
-      key as string,
-      userId as string
+      projectId,
+      key,
+      userId,
+      environmentId
     );
 
     res.status(200).json({

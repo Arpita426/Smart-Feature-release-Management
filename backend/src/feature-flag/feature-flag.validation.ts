@@ -31,8 +31,18 @@ export const updateRolloutSchema = z.object({
     .max(100, 'Rollout percentage cannot be greater than 100'),
 });
 
+export const evaluateFeatureFlagQuerySchema = z.object({
+  projectId: z.string().trim().min(1, 'Project ID is required'),
+  key: z.string().trim().min(1, 'Feature key is required'),
+  userId: z.string().trim().min(1, 'User ID is required'),
+  environmentId: z.string().trim().min(1).optional(),
+});
+
 export type UpdateRolloutInput = z.infer<
   typeof updateRolloutSchema
+>;
+export type EvaluateFeatureFlagQueryInput = z.infer<
+  typeof evaluateFeatureFlagQuerySchema
 >;
 export type CreateFeatureFlagInput = z.infer<
   typeof createFeatureFlagSchema

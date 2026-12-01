@@ -102,7 +102,7 @@ export class EnvironmentService {
           featureId: featureFlag._id,
           environmentId: environment._id,
           enabled: false,
-          rolloutPercentage: 0,
+          rolloutPercentage: featureFlag.rolloutPercentage ?? 0,
           killSwitch: false,
           targetingRules: {},
           variables: {},

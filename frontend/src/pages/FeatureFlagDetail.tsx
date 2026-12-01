@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Copy, Trash2 } from 'lucide-react';
 import { useToast } from '../context/ToastContext';
-import { featureFlagApi } from '../lib/resources';
-import type { FeatureFlag } from '../types';
+import { environmentApi, featureConfigurationApi, featureFlagApi } from '../lib/resources';
+import type { Environment, FeatureConfiguration, FeatureFlag } from '../types';
 import { Badge, Button, Card, ErrorBanner, Skeleton } from '../components/ui';
 import { Breadcrumbs } from '../components/Breadcrumbs';
 import { RockerSwitch } from '../components/RockerSwitch';
@@ -14,11 +14,35 @@ export default function FeatureFlagDetail() {
   const navigate = useNavigate();
   const { push } = useToast();
   const [flag, setFlag] = useState<FeatureFlag | null>(null);
+  const [environments, setEnvironments] = useState<Environment[]>([]);
+  const [configs, setConfigs] = useState<Record<string, FeatureConfiguration>>({});
+  const [envRollouts, setEnvRollouts] = useState<Record<string, number>>({});
+  const [savingEnvId, setSavingEnvId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [toggling, setToggling] = useState(false);
   const [rollout, setRollout] = useState(0);
   const [savingRollout, setSavingRollout] = useState(false);
   const [copied, setCopied] = useState(false);
+
+  async function loadEnvironmentData(f: FeatureFlag) {
+    try {
+      const [envs, cfgList] = await Promise.all([
+        environmentApi.listByProject(f.projectId),
+        featureConfigurationApi.listByFeature(f._id),
+      ]);
+      setEnvironments(envs);
+      const nextConfigs: Record<string, FeatureConfiguration> = {};
+      const nextRollouts: Record<string, number> = {};
+      cfgList.forEach((cfg) => {
+        nextConfigs[cfg.environmentId] = cfg;
+        nextRollouts[cfg.environmentId] = cfg.rolloutPercentage;
+      });
+      setConfigs(nextConfigs);
+      setEnvRollouts(nextRollouts);
+    } catch {
+      // Keep global flag detail usable even if environment configs fail to load
+    }
+  }
 
   useEffect(() => {
     if (!flagId) return;
@@ -27,6 +51,7 @@ export default function FeatureFlagDetail() {
       .then((f) => {
         setFlag(f);
         setRollout(f.rolloutPercentage);
+        void loadEnvironmentData(f);
       })
       .catch((err) => setError(err instanceof Error ? err.message : 'Could not load feature flag.'));
   }, [flagId]);
@@ -61,6 +86,7 @@ export default function FeatureFlagDetail() {
     try {
       const updated = await featureFlagApi.toggle(flag._id);
       setFlag(updated);
+      void loadEnvironmentData(updated);
       push({
         tone: 'success',
         title: updated.status === 'ENABLED' ? 'Flag enabled' : 'Flag disabled',
@@ -84,6 +110,7 @@ export default function FeatureFlagDetail() {
       const updated = await featureFlagApi.updateRollout(flag._id, value);
       setFlag(updated);
       setRollout(updated.rolloutPercentage);
+      void loadEnvironmentData(updated);
       push({ tone: 'success', title: `Rollout set to ${updated.rolloutPercentage}%` });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not update rollout.';
@@ -105,6 +132,31 @@ export default function FeatureFlagDetail() {
       const message = err instanceof Error ? err.message : 'Could not delete flag.';
       setError(message);
       push({ tone: 'danger', title: 'Could not delete flag', description: message });
+    }
+  }
+
+  async function handleEnvConfigUpdate(
+    environment: Environment,
+    input: { enabled?: boolean; rolloutPercentage?: number; killSwitch?: boolean }
+  ) {
+    if (!flag) return;
+    setSavingEnvId(environment._id);
+    setError('');
+    try {
+      const updated = await featureConfigurationApi.update(flag._id, environment._id, input);
+      setConfigs((prev) => ({ ...prev, [environment._id]: updated }));
+      setEnvRollouts((prev) => ({ ...prev, [environment._id]: updated.rolloutPercentage }));
+      push({
+        tone: 'success',
+        title: `${environment.name} updated`,
+        description: `${updated.enabled ? 'Enabled' : 'Disabled'} · ${updated.rolloutPercentage}% rollout`,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not update environment configuration.';
+      setError(message);
+      push({ tone: 'danger', title: 'Could not update environment', description: message });
+    } finally {
+      setSavingEnvId(null);
     }
   }
 
@@ -175,6 +227,79 @@ export default function FeatureFlagDetail() {
           {savingRollout ? 'Saving…' : 'Drag and release to update the rollout percentage.'}
         </p>
       </Card>
+
+      {environments.length > 0 && (
+        <Card className="p-4 mb-4">
+          <div className="mb-4">
+            <h2 className="font-display text-sm font-semibold text-fg">Environment configurations</h2>
+            <p className="text-fg-muted text-xs mt-1">
+              Override status and rollout percentage independently per environment.
+            </p>
+          </div>
+          <div className="space-y-4">
+            {environments.map((env) => {
+              const cfg = configs[env._id];
+              const envEnabled = cfg?.enabled ?? false;
+              const envRollout = envRollouts[env._id] ?? cfg?.rolloutPercentage ?? 0;
+              const isSaving = savingEnvId === env._id;
+              return (
+                <div key={env._id} className="rounded-md border border-border p-3">
+                  <div className="flex items-center justify-between gap-3 mb-2">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="h-2.5 w-2.5 rounded-full"
+                        style={{ backgroundColor: env.color || '#2563eb' }}
+                      />
+                      <span className="text-sm font-medium text-fg">{env.name}</span>
+                      <Badge tone={envEnabled ? 'success' : 'neutral'}>
+                        {envEnabled ? 'Enabled' : 'Disabled'}
+                      </Badge>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="font-mono-nums text-sm font-semibold text-brand">{envRollout}%</span>
+                      <RockerSwitch
+                        on={envEnabled}
+                        onToggle={() => handleEnvConfigUpdate(env, { enabled: !envEnabled })}
+                        disabled={isSaving}
+                      />
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={envRollout}
+                    disabled={isSaving}
+                    onChange={(e) =>
+                      setEnvRollouts((prev) => ({ ...prev, [env._id]: Number(e.target.value) }))
+                    }
+                    onMouseUp={(e) => {
+                      const val = Number((e.target as HTMLInputElement).value);
+                      if (val !== (cfg?.rolloutPercentage ?? 0)) {
+                        void handleEnvConfigUpdate(env, { rolloutPercentage: val });
+                      }
+                    }}
+                    onTouchEnd={(e) => {
+                      const val = Number((e.target as HTMLInputElement).value);
+                      if (val !== (cfg?.rolloutPercentage ?? 0)) {
+                        void handleEnvConfigUpdate(env, { rolloutPercentage: val });
+                      }
+                    }}
+                    onKeyUp={(e) => {
+                      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
+                        if (envRollout !== (cfg?.rolloutPercentage ?? 0)) {
+                          void handleEnvConfigUpdate(env, { rolloutPercentage: envRollout });
+                        }
+                      }
+                    }}
+                    className="w-full accent-brand"
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
 
       <Card className="p-4 border-danger/30">
         <div className="flex items-center justify-between flex-wrap gap-3">

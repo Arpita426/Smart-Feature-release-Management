@@ -14,6 +14,7 @@ import { AuditRepository } from '../audit/audit.repository';
 import { AuditAction } from '../audit/audit-action';
 import { AuditEntity } from '../audit/audit-entity';
 import { serializeDoc, serializeDocs } from '../utils/serialize';
+import { evaluateRollout } from '../utils/rollout';
 import { EnvironmentRepository } from '../environment/environment.repository';
 import { FeatureConfigurationRepository } from '../feature-configuration/feature-configuration.repository';
 
@@ -53,6 +54,8 @@ export class FeatureFlagService {
       );
     }
 
+    const initialRollout = featureFlagData.rolloutPercentage ?? 0;
+
     // Create feature flag
     const featureFlag = await this.featureFlagRepository.create({
       name: featureFlagData.name,
@@ -61,8 +64,7 @@ export class FeatureFlagService {
       projectId: new Types.ObjectId(featureFlagData.projectId),
       createdBy: new Types.ObjectId(userId),
       status: FeatureFlagStatus.DISABLED,
-      rolloutPercentage:
-        featureFlagData.rolloutPercentage ?? 0,
+      rolloutPercentage: initialRollout,
     });
     await this.auditRepository.create(
   new Types.ObjectId(userId),
@@ -78,7 +80,7 @@ export class FeatureFlagService {
           featureId: featureFlag._id,
           environmentId: environment._id,
           enabled: false,
-          rolloutPercentage: 0,
+          rolloutPercentage: initialRollout,
           killSwitch: false,
           targetingRules: {},
           variables: {},
@@ -93,7 +95,8 @@ export class FeatureFlagService {
   async evaluateFeatureFlag(
   projectId: string,
   key: string,
-  userId: string
+  userId: string,
+  environmentId?: string
 ) {
   // Find feature flag
   const featureFlag =
@@ -106,32 +109,35 @@ export class FeatureFlagService {
     throw new NotFoundError('Feature flag not found');
   }
 
-  // Feature disabled
-  if (featureFlag.status === FeatureFlagStatus.DISABLED) {
+  if (environmentId) {
+    const environment = await this.environmentRepository.findById(environmentId);
+    if (!environment || environment.projectId.toString() !== projectId) {
+      throw new NotFoundError('Environment not found');
+    }
+
+    const config = await this.featureConfigurationRepository.findByFeatureAndEnvironment(
+      featureFlag._id.toString(),
+      environmentId
+    );
+
     return {
-      enabled: false,
+      enabled: evaluateRollout({
+        featureKey: featureFlag.key,
+        userId,
+        enabled: config ? config.enabled : featureFlag.status === FeatureFlagStatus.ENABLED,
+        rolloutPercentage: config ? config.rolloutPercentage : featureFlag.rolloutPercentage,
+        killSwitch: config ? config.killSwitch : false,
+      }),
     };
   }
-
-  // 100% rollout
-  if (featureFlag.rolloutPercentage >= 100) {
-    return {
-      enabled: true,
-    };
-  }
-
-  // 0% rollout
-  if (featureFlag.rolloutPercentage <= 0) {
-    return {
-      enabled: false,
-    };
-  }
-
-  // Deterministic rollout
-  const hash = this.hashUserId(userId);
 
   return {
-    enabled: hash < featureFlag.rolloutPercentage,
+    enabled: evaluateRollout({
+      featureKey: featureFlag.key,
+      userId,
+      enabled: featureFlag.status === FeatureFlagStatus.ENABLED,
+      rolloutPercentage: featureFlag.rolloutPercentage,
+    }),
   };
 }
 async toggleFeatureFlag(
@@ -200,13 +206,27 @@ async updateRolloutPercentage(
       id,
       rolloutPercentage
     );
-    //
-await this.auditRepository.create(
-  new Types.ObjectId(userId),
-  AuditAction.UPDATE_ROLLOUT,
-  AuditEntity.FEATURE_FLAG,
-  featureFlag._id
-);
+
+  // Propagate rolloutPercentage to per-environment FeatureConfiguration docs
+  // so SDK evaluations stay aligned with global rollout updates.
+  const configurations =
+    await this.featureConfigurationRepository.findByFeature(id);
+
+  await Promise.all(
+    configurations.map((config) =>
+      this.featureConfigurationRepository.update(
+        config._id.toString(),
+        { rolloutPercentage, updatedBy: new Types.ObjectId(userId) }
+      )
+    )
+  );
+
+  await this.auditRepository.create(
+    new Types.ObjectId(userId),
+    AuditAction.UPDATE_ROLLOUT,
+    AuditEntity.FEATURE_FLAG,
+    featureFlag._id
+  );
   return serializeDoc(updatedFeatureFlag!)!;
 }
 async getFeatureFlagsByProject(projectId: string) {
@@ -247,14 +267,5 @@ async deleteFeatureFlag(id: string) {
   return {
     message: 'Feature flag deleted successfully',
   };
-}
-private hashUserId(userId: string): number {
-  let hash = 0;
-
-  for (const ch of userId) {
-    hash += ch.charCodeAt(0);
-  }
-
-  return hash % 100;
 }
 }

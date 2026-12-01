@@ -10,7 +10,11 @@ export class SDKController {
     next: NextFunction
   ): Promise<void> => {
     try {
-      const result = await this.sdkService.getAllFeatures(req.sdkContext!);
+      const userId =
+        typeof req.query.userId === 'string' && req.query.userId.trim()
+          ? req.query.userId.trim()
+          : undefined;
+      const result = await this.sdkService.getAllFeatures(req.sdkContext!, userId);
 
       res.status(200).json({
         success: true,
@@ -28,9 +32,14 @@ export class SDKController {
   ): Promise<void> => {
     try {
       const featureKey = req.params.featureKey as string;
+      const userId =
+        typeof req.query.userId === 'string' && req.query.userId.trim()
+          ? req.query.userId.trim()
+          : undefined;
       const result = await this.sdkService.getSingleFeature(
         req.sdkContext!,
-        featureKey
+        featureKey,
+        userId
       );
 
       res.status(200).json({
